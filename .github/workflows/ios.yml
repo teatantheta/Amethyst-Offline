@@ -78,11 +78,12 @@ jobs:
           brew install make
           brew install --cask zulu@8
           export JAVA_HOME=`/usr/libexec/java_home -v 1.8`
-          # ldid pulls OpenSSL 3; unlink the runner's old OpenSSL 1.1 first.
-          if brew list --versions openssl@1.1 >/dev/null; then
-            brew unlink openssl@1.1
+          # ldid pulls OpenSSL 3. The runner can retain an OpenSSL 1.1 link
+          # that Homebrew's unlink command does not remove.
+          brew unlink openssl@1.1 || true
+          if [ -L "$(brew --prefix)/bin/openssl" ]; then
+            rm "$(brew --prefix)/bin/openssl"
           fi
-          brew link --overwrite openssl@3
           brew install ldid
 
       - name: Patch files
