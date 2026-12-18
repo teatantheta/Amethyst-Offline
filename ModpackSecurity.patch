@@ -1,4 +1,4 @@
---- ./Amethyst-iOS/Natives/installer/modpack/ModpackUtils.h
+﻿--- ./Amethyst-iOS/Natives/installer/modpack/ModpackUtils.h
 +++ ./Amethyst-iOS/Natives/installer/modpack/ModpackUtils.h
 @@ -3,6 +3,7 @@
  
@@ -93,11 +93,7 @@
          NSString *destDirPath = fileInfo.isDirectory ? destItemPath : destItemPath.stringByDeletingLastPathComponent;
          BOOL createdDir = [NSFileManager.defaultManager createDirectoryAtPath:destDirPath
              withIntermediateDirectories:YES
-@@ -30,9 +92,13 @@
-         }
-     } error:error];
- }
-+
+@@ -34,6 +96,9 @@
  + (NSDictionary *)infoForDependencies:(NSDictionary *)dependency {
      NSMutableDictionary *info = [NSMutableDictionary new];
      NSString *minecraftVersion = dependency[@"minecraft"];
@@ -183,7 +179,7 @@
  @end
 --- ./Amethyst-iOS/Natives/MinecraftResourceDownloadTask.m
 +++ ./Amethyst-iOS/Natives/MinecraftResourceDownloadTask.m
-@@ -271,9 +271,32 @@
+@@ -271,9 +271,31 @@
      NSString *url = modDetail[@"versionUrls"][selectedVersion];
      NSUInteger size = [modDetail[@"versionSizes"][selectedVersion] unsignedLongLongValue];
      NSString *sha = modDetail[@"versionHashes"][selectedVersion];
@@ -215,7 +211,8 @@
 +        name = [NSString stringWithFormat:@"%@_%lu", baseName, (unsigned long)suffix++];
 +    }
 +    NSString *packagePath = [NSTemporaryDirectory() stringByAppendingFormat:@"/%@-%@.zip", name, NSUUID.UUID.UUIDString];
-+
+ 
      NSURLSessionDownloadTask *task = [self createDownloadTask:url size:size sha:sha altName:nil toPath:packagePath success:^{
          NSString *path = [NSString stringWithFormat:@"%s/custom_gamedir/%@", getenv("GAME_DIR"), name];
-         [api downloader:self submitDownloadTasksFromPackage:packagePath toPath:path];
+
+
