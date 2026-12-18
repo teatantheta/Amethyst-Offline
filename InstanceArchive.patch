@@ -65,7 +65,7 @@
 +
 +- (void)actionImportInstance {
 +    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-+        initForOpeningContentTypes:@[UTTypeZipArchive]
++        initForOpeningContentTypes:@[UTType.zip]
 +        asCopy:YES];
 +    picker.delegate = self;
 +    picker.modalPresentationStyle = UIModalPresentationFormSheet;
@@ -261,7 +261,7 @@
 +    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
 +        NSError *error = nil;
 +        [NSFileManager.defaultManager removeItemAtPath:archivePath error:nil];
-+        UZKArchive *archive = [UZKArchive zipArchiveAtPath:archivePath error:&error];
++        UZKArchive *archive = [[UZKArchive alloc] initWithPath:archivePath error:&error];
 +        if (!archive && !error) {
 +            error = [NSError errorWithDomain:@"InstanceExportErrorDomain" code:1
 +                userInfo:@{NSLocalizedDescriptionKey: @"Could not create the instance ZIP file."}];
