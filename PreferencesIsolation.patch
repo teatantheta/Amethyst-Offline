@@ -1,0 +1,18 @@
+--- ./Amethyst-iOS/Natives/PLPreferences.m
++++ ./Amethyst-iOS/Natives/PLPreferences.m
+@@ -194,11 +194,10 @@
+     if (force || [instancePref[@"internal"][@"isolated"] boolValue]) {
+         NSLog(@"[PLPreferences] Using isolated preferences from %@", self.instancePath.stringByResolvingSymlinksInPath);
+         self.instancePref = instancePref;
+         if (!instancePref) {
+-            // Copy preferences from the global one
+-            for (NSString *section in self.instancePref) {
+-                for (NSString *key in self.instancePref[section].allKeys) {
+-                    self.instancePref[section][key] = self.globalPref[section][key];
+-                }
++            // Start this instance with a copy of the shared preferences.
++            self.instancePref = [NSMutableDictionary new];
++            for (NSString *section in self.globalPref) {
++                self.instancePref[section] = [self.globalPref[section] mutableCopy];
+             }
+         }

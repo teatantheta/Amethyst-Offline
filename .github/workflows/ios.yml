@@ -85,6 +85,10 @@ jobs:
           gpatch ./Amethyst-iOS/Natives/MinecraftResourceDownloadTask.m MinecraftResourceDownloadTask.patch
           gpatch ./Amethyst-iOS/Natives/JavaLauncher.m JavaLauncher.patch
           gpatch ./Amethyst-iOS/Natives/CMakeLists.txt CMakeLists.patch
+          gpatch ./Amethyst-iOS/Natives/PLPreferences.m PreferencesIsolation.patch
+          gpatch ./Amethyst-iOS/Natives/LauncherPrefGameDirViewController.m InstanceManagement.patch
+          gpatch ./Amethyst-iOS/Natives/LauncherPrefGameDirViewController.m InstanceArchive.patch
+          gpatch -p0 < ModpackSecurity.patch
 
       - name: Build for ${{ matrix.platform_name }}
         run: |

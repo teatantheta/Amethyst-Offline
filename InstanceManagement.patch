@@ -1,0 +1,136 @@
+--- ./Amethyst-iOS/Natives/LauncherPrefGameDirViewController.m
++++ ./Amethyst-iOS/Natives/LauncherPrefGameDirViewController.m
+@@ -30,8 +30,12 @@
+     NSArray *files = [fm contentsOfDirectoryAtPath:path error:nil];
+     BOOL isDir;
+     for (NSString *file in files) {
+-        [fm fileExistsAtPath:path isDirectory:(&isDir)];
+-        if (isDir && ![file isEqualToString:@"default"]) {
++        if ([file hasPrefix:@".amethyst-copy-"]) {
++            continue;
++        }
++        NSString *itemPath = [path stringByAppendingPathComponent:file];
++        isDir = NO;
++        if ([fm fileExistsAtPath:itemPath isDirectory:&isDir] && isDir && ![file isEqualToString:@"default"]) {
+             [self.array addObject:file];
+         }
+     }
+@@ -131,6 +135,57 @@ viewForFooterInSection:(NSInteger)section
+     };
+ }
+ 
++- (NSString *)availableCopyNameForInstance:(NSString *)name {
++    NSString *instancesPath = [NSString stringWithFormat:@"%s/instances", getenv("AME_HOME")];
++    NSString *baseName = [NSString stringWithFormat:@"%@ Copy", name];
++    NSString *candidate = baseName;
++    NSUInteger suffix = 2;
++    while ([NSFileManager.defaultManager fileExistsAtPath:[instancesPath stringByAppendingPathComponent:candidate]]) {
++        candidate = [NSString stringWithFormat:@"%@ %lu", baseName, (unsigned long)suffix++];
++    }
++    return candidate;
++}
++
++- (void)actionDuplicateAtIndexPath:(NSIndexPath *)indexPath {
++    NSString *sourceName = self.array[indexPath.row];
++    NSString *instancesPath = [NSString stringWithFormat:@"%s/instances", getenv("AME_HOME")];
++    NSString *source = [instancesPath stringByAppendingPathComponent:sourceName];
++    NSString *copyName = [self availableCopyNameForInstance:sourceName];
++    NSString *destination = [instancesPath stringByAppendingPathComponent:copyName];
++    NSString *temporaryDestination = [instancesPath stringByAppendingPathComponent:
++        [NSString stringWithFormat:@".amethyst-copy-%@", NSUUID.UUID.UUIDString]];
++
++    UIAlertController *progressAlert = [UIAlertController alertControllerWithTitle:localize(@"Copying...", nil)
++        message:localize(@"This may take a while and use extra storage.", nil) preferredStyle:UIAlertControllerStyleAlert];
++    [self presentViewController:progressAlert animated:YES completion:nil];
++
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++        NSError *error = nil;
++        BOOL copied = [NSFileManager.defaultManager copyItemAtPath:source toPath:temporaryDestination error:&error];
++        if (copied) {
++            copied = [NSFileManager.defaultManager moveItemAtPath:temporaryDestination toPath:destination error:&error];
++        }
++        if (!copied && !error) {
++            error = [NSError errorWithDomain:@"InstanceCopyErrorDomain" code:1
++                userInfo:@{NSLocalizedDescriptionKey: @"Could not copy the selected instance."}];
++        }
++        dispatch_async(dispatch_get_main_queue(), ^{
++            [progressAlert dismissViewControllerAnimated:YES completion:^{
++                if (!copied) {
++                    [NSFileManager.defaultManager removeItemAtPath:temporaryDestination error:nil];
++                    showDialog(localize(@"Error", nil), error.localizedDescription);
++                    return;
++                }
++                [self changeSelectionTo:copyName];
++                toggleIsolatedPref(YES);
++                [self.array addObject:copyName];
++                NSIndexPath *newIndexPath = [NSIndexPath indexPathForRow:self.array.count - 1 inSection:0];
++                [self.tableView insertRowsAtIndexPaths:@[newIndexPath] withRowAnimation:UITableViewRowAnimationAutomatic];
++            }];
++        });
++    });
++}
++
+ - (UIContextMenuConfiguration *)tableView:(UITableView *)tableView contextMenuConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath point:(CGPoint)point 
+ {
+     NSArray *menuItems;
+@@ -159,9 +214,17 @@ viewForFooterInSection:(NSInteger)section
+         options:UIMenuOptionsDisplayInline
+         children:openItems];
+ 
++    UIAction *duplicate = [UIAction
++        actionWithTitle:localize(@"Duplicate", nil)
++        image:[UIImage systemImageNamed:@"doc.on.doc"]
++        identifier:nil
++        handler:^(UIAction *action) {
++            [self actionDuplicateAtIndexPath:indexPath];
++        }
++    ];
+     if (indexPath.row == 0) {
+-        // You can't delete or rename the default instance, though there will be a reset action (TODO)
+-        menuItems = @[open];
++        // The default instance can be duplicated, but not renamed or deleted.
++        menuItems = @[open, duplicate];
+     } else {
+         UIAction *rename = [UIAction
+             actionWithTitle:localize(@"Rename", nil)
+@@ -183,7 +246,7 @@ viewForFooterInSection:(NSInteger)section
+         ];
+         delete.attributes = UIMenuElementAttributesDestructive;
+ 
+-        menuItems = @[open, rename, delete];
++        menuItems = @[open, duplicate, rename, delete];
+     }
+ 
+     return [UIContextMenuConfiguration
+@@ -256,7 +319,22 @@ viewForFooterInSection:(NSInteger)section
+         return;
+     }
+ 
+-    NSError *error;
++    NSString *name = [sender.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
++    if (name.length == 0 || [name isEqualToString:@"."] || [name isEqualToString:@".."] ||
++        [name hasPrefix:@".amethyst-copy-"] ||
++        [name containsString:@"/"] || [name containsString:@"\\"] ||
++        [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) {
++        if (!isFooterView) {
++            sender.text = sender.placeholder;
++        } else {
++            sender.text = @"";
++        }
++        showDialog(localize(@"Error", nil), localize(@"Invalid instance name", nil));
++        return;
++    }
++    sender.text = name;
++
++    NSError *error = nil;
+ 
+     NSString *dest = [NSString stringWithFormat:@"%s/instances/%@", getenv("AME_HOME"), sender.text];
+     if (isFooterView) {
+@@ -269,6 +347,7 @@ viewForFooterInSection:(NSInteger)section
+     if (error == nil) {
+         [self changeSelectionTo:sender.text];
+         if (isFooterView) {
++            toggleIsolatedPref(YES);
+             NSIndexPath *indexPath = [NSIndexPath indexPathForRow:self.array.count inSection:0];
+             [self.array addObject:sender.text];
+             [self.tableView beginUpdates];

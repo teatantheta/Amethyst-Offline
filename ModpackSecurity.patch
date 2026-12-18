@@ -1,0 +1,221 @@
+--- ./Amethyst-iOS/Natives/installer/modpack/ModpackUtils.h
++++ ./Amethyst-iOS/Natives/installer/modpack/ModpackUtils.h
+@@ -3,6 +3,7 @@
+ 
+ @interface ModpackUtils : NSObject
+ 
+++ (NSString *)safePathForRelativePath:(NSString *)relativePath underDirectory:(NSString *)directory error:(NSError **)error;
+ + (void)archive:(UZKArchive *)archive extractDirectory:(NSString *)dir toPath:(NSString *)path error:(NSError **)error;
+ + (NSDictionary *)infoForDependencies:(NSDictionary *)dependency;
+ 
+--- ./Amethyst-iOS/Natives/installer/modpack/ModpackUtils.m
++++ ./Amethyst-iOS/Natives/installer/modpack/ModpackUtils.m
+@@ -1,16 +1,78 @@
+ #import "installer/FabricUtils.h"
+ #import "ModpackUtils.h"
++#import <sys/stat.h>
+ 
+ @implementation ModpackUtils
+ 
+++ (NSString *)safePathForRelativePath:(NSString *)relativePath underDirectory:(NSString *)directory error:(NSError *__autoreleasing *)error {
++    if (![relativePath isKindOfClass:NSString.class]) {
++        if (error) {
++            *error = [NSError errorWithDomain:@"ModpackPathErrorDomain" code:1
++                userInfo:@{NSLocalizedDescriptionKey: @"The modpack contains an unsafe file path."}];
++        }
++        return nil;
++    }
++    NSCharacterSet *invalidCharacters = [NSCharacterSet characterSetWithCharactersInString:@"\\"];
++    NSArray<NSString *> *components = [relativePath componentsSeparatedByString:@"/"];
++    BOOL invalid = relativePath.length == 0 ||
++        [relativePath hasPrefix:@"/"] ||
++        [relativePath rangeOfCharacterFromSet:invalidCharacters].location != NSNotFound;
++    for (NSString *component in components) {
++        if (component.length == 0 || [component isEqualToString:@"."] || [component isEqualToString:@".."]) {
++            invalid = YES;
++            break;
++        }
++    }
++
++    NSString *rootPath = directory.stringByStandardizingPath;
++    struct stat rootStatus;
++    if (lstat(rootPath.fileSystemRepresentation, &rootStatus) == 0 &&
++        (S_ISLNK(rootStatus.st_mode) || !S_ISDIR(rootStatus.st_mode))) {
++        if (error) {
++            *error = [NSError errorWithDomain:@"ModpackPathErrorDomain" code:2
++                userInfo:@{NSLocalizedDescriptionKey: @"The modpack destination is not a safe directory."}];
++        }
++        return nil;
++    }
++    NSString *destinationPath = [[rootPath stringByAppendingPathComponent:relativePath] stringByStandardizingPath];
++    NSString *rootPrefix = [rootPath hasSuffix:@"/"] ? rootPath : [rootPath stringByAppendingString:@"/"];
++    if (invalid || ![destinationPath hasPrefix:rootPrefix]) {
++        if (error) {
++            *error = [NSError errorWithDomain:@"ModpackPathErrorDomain" code:1
++                userInfo:@{NSLocalizedDescriptionKey: @"The modpack contains an unsafe file path."}];
++        }
++        return nil;
++    }
++
++    NSString *currentPath = rootPath;
++    for (NSUInteger index = 0; index < components.count; index++) {
++        currentPath = [currentPath stringByAppendingPathComponent:components[index]];
++        struct stat fileStatus;
++        BOOL exists = lstat(currentPath.fileSystemRepresentation, &fileStatus) == 0;
++        if (exists && (S_ISLNK(fileStatus.st_mode) ||
++            (index + 1 < components.count && !S_ISDIR(fileStatus.st_mode)))) {
++            if (error) {
++                *error = [NSError errorWithDomain:@"ModpackPathErrorDomain" code:2
++                    userInfo:@{NSLocalizedDescriptionKey: @"The modpack path conflicts with an existing file or symbolic link."}];
++            }
++            return nil;
++        }
++    }
++    return destinationPath;
++}
++
+ + (void)archive:(UZKArchive *)archive extractDirectory:(NSString *)dir toPath:(NSString *)path error:(NSError *__autoreleasing*)error {
+     [archive performOnFilesInArchive:^(UZKFileInfo *fileInfo, BOOL *stop) {
+-        if (![fileInfo.filename hasPrefix:dir] ||
+-            fileInfo.filename.length <= dir.length) {
++        NSString *archivePrefix = [dir stringByAppendingString:@"/"];
++        if (![fileInfo.filename hasPrefix:archivePrefix]) {
++            return;
++        }
++        NSString *fileName = [fileInfo.filename substringFromIndex:archivePrefix.length];
++        NSString *destItemPath = [self safePathForRelativePath:fileName underDirectory:path error:error];
++        if (!destItemPath) {
++            *stop = YES;
+             return;
+         }
+-        NSString *fileName = [fileInfo.filename substringFromIndex:dir.length+1];
+-        NSString *destItemPath = [path stringByAppendingPathComponent:fileName];
+         NSString *destDirPath = fileInfo.isDirectory ? destItemPath : destItemPath.stringByDeletingLastPathComponent;
+         BOOL createdDir = [NSFileManager.defaultManager createDirectoryAtPath:destDirPath
+             withIntermediateDirectories:YES
+@@ -30,9 +92,13 @@
+         }
+     } error:error];
+ }
++
+ + (NSDictionary *)infoForDependencies:(NSDictionary *)dependency {
+     NSMutableDictionary *info = [NSMutableDictionary new];
+     NSString *minecraftVersion = dependency[@"minecraft"];
++    if (minecraftVersion.length > 0) {
++        info[@"id"] = minecraftVersion;
++    }
+     if (dependency[@"forge"]) {
+         info[@"id"] = [NSString stringWithFormat:@"%@-forge-%@", minecraftVersion, dependency[@"forge"]];
+     } else if (dependency[@"fabric-loader"]) {
+--- ./Amethyst-iOS/Natives/installer/modpack/ModrinthAPI.m
++++ ./Amethyst-iOS/Natives/installer/modpack/ModrinthAPI.m
+@@ -75,7 +75,7 @@
+ }
+ 
+ - (void)downloader:(MinecraftResourceDownloadTask *)downloader submitDownloadTasksFromPackage:(NSString *)packagePath toPath:(NSString *)destPath {
+-    NSError *error;
++    NSError *error = nil;
+     UZKArchive *archive = [[UZKArchive alloc] initWithPath:packagePath error:&error];
+     if (error) {
+         [downloader finishDownloadWithErrorString:[NSString stringWithFormat:@"Failed to open modpack package: %@", error.localizedDescription]];
+@@ -99,7 +99,11 @@
+ */
+         NSString *url = [indexFile[@"downloads"] firstObject];
+         NSString *sha = indexFile[@"hashes"][@"sha1"];
+-        NSString *path = [destPath stringByAppendingPathComponent:indexFile[@"path"]];
++        NSString *path = [ModpackUtils safePathForRelativePath:indexFile[@"path"] underDirectory:destPath error:&error];
++        if (!path) {
++            [downloader finishDownloadWithErrorString:[NSString stringWithFormat:@"Failed to install modpack file: %@", error.localizedDescription]];
++            return;
++        }
+         NSUInteger size = [indexFile[@"fileSize"] unsignedLongLongValue];
+         NSURLSessionDownloadTask *task = [downloader createDownloadTask:url size:size sha:sha altName:nil toPath:path];
+         if (task) {
+@@ -129,8 +133,19 @@
+ 
+     // Download dependency client json (if available)
+     NSDictionary<NSString *, NSString *> *depInfo = [ModpackUtils infoForDependencies:indexDict[@"dependencies"]];
++    NSString *versionId = depInfo[@"id"];
++    if (![versionId isKindOfClass:NSString.class] || versionId.length == 0) {
++        [downloader finishDownloadWithErrorString:@"The modpack does not specify a supported Minecraft version or loader."];
++        return;
++    }
+     if (depInfo[@"json"]) {
+-        NSString *jsonPath = [NSString stringWithFormat:@"%1$s/versions/%2$@/%2$@.json", getenv("GAME_DIR"), depInfo[@"id"]];
++        NSString *versionJsonPath = [NSString stringWithFormat:@"versions/%@/%@.json", depInfo[@"id"], depInfo[@"id"]];
++        NSString *gameDirectory = [@(getenv("GAME_DIR")) stringByResolvingSymlinksInPath];
++        NSString *jsonPath = [ModpackUtils safePathForRelativePath:versionJsonPath underDirectory:gameDirectory error:&error];
++        if (!jsonPath) {
++            [downloader finishDownloadWithErrorString:[NSString stringWithFormat:@"Failed to install modpack loader: %@", error.localizedDescription]];
++            return;
++        }
+         NSURLSessionDownloadTask *task = [downloader createDownloadTask:depInfo[@"json"] size:0 sha:nil altName:nil toPath:jsonPath];
+         [task resume];
+     }
+@@ -138,15 +153,24 @@
+ 
+     // Create profile
+     NSString *tmpIconPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"icon.png"];
+-    PLProfiles.current.profiles[indexDict[@"name"]] = @{
++    NSString *profileName = [indexDict[@"name"] isKindOfClass:NSString.class] ? indexDict[@"name"] : @"Modpack";
++    if (profileName.length == 0) {
++        profileName = @"Modpack";
++    }
++    NSString *baseProfileName = profileName;
++    NSUInteger suffix = 2;
++    while (PLProfiles.current.profiles[profileName]) {
++        profileName = [NSString stringWithFormat:@"%@ (%lu)", baseProfileName, (unsigned long)suffix++];
++    }
++    PLProfiles.current.profiles[profileName] = @{
+         @"gameDir": [NSString stringWithFormat:@"./custom_gamedir/%@", destPath.lastPathComponent],
+-        @"name": indexDict[@"name"],
+-        @"lastVersionId": depInfo[@"id"],
++        @"name": profileName,
++        @"lastVersionId": versionId,
+         @"icon": [NSString stringWithFormat:@"data:image/png;base64,%@",
+             [[NSData dataWithContentsOfFile:tmpIconPath]
+             base64EncodedStringWithOptions:0]]
+     }.mutableCopy;
+-    PLProfiles.current.selectedProfileName = indexDict[@"name"];
++    PLProfiles.current.selectedProfileName = profileName;
+ }
+ 
+ @end
+--- ./Amethyst-iOS/Natives/MinecraftResourceDownloadTask.m
++++ ./Amethyst-iOS/Natives/MinecraftResourceDownloadTask.m
+@@ -271,9 +271,32 @@
+     NSString *url = modDetail[@"versionUrls"][selectedVersion];
+     NSUInteger size = [modDetail[@"versionSizes"][selectedVersion] unsignedLongLongValue];
+     NSString *sha = modDetail[@"versionHashes"][selectedVersion];
+-    NSString *name = [[modDetail[@"title"] lowercaseString] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+-    name = [name stringByReplacingOccurrencesOfString:@" " withString:@"_"];
+-    NSString *packagePath = [NSTemporaryDirectory() stringByAppendingFormat:@"/%@.zip", name];
++    NSString *title = [modDetail[@"title"] lowercaseString];
++    NSCharacterSet *safeCharacters = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyz0123456789_-"];
++    NSMutableString *name = [NSMutableString new];
++    BOOL lastWasSeparator = NO;
++    for (NSUInteger index = 0; index < title.length; index++) {
++        unichar character = [title characterAtIndex:index];
++        if ([safeCharacters characterIsMember:character]) {
++            [name appendFormat:@"%C", character];
++            lastWasSeparator = NO;
++        } else if (name.length > 0 && !lastWasSeparator) {
++            [name appendString:@"_"];
++            lastWasSeparator = YES;
++        }
++    }
++    name = [[name stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"_-"]] mutableCopy];
++    if (name.length == 0) {
++        name = [@"modpack" mutableCopy];
++    }
++    NSString *baseName = name;
++    NSString *customGameDir = [NSString stringWithFormat:@"%s/custom_gamedir", getenv("GAME_DIR")];
++    NSUInteger suffix = 2;
++    while ([NSFileManager.defaultManager fileExistsAtPath:[customGameDir stringByAppendingPathComponent:name]]) {
++        name = [NSString stringWithFormat:@"%@_%lu", baseName, (unsigned long)suffix++];
++    }
++    NSString *packagePath = [NSTemporaryDirectory() stringByAppendingFormat:@"/%@-%@.zip", name, NSUUID.UUID.UUIDString];
++
+     NSURLSessionDownloadTask *task = [self createDownloadTask:url size:size sha:sha altName:nil toPath:packagePath success:^{
+         NSString *path = [NSString stringWithFormat:@"%s/custom_gamedir/%@", getenv("GAME_DIR"), name];
+         [api downloader:self submitDownloadTasksFromPackage:packagePath toPath:path];

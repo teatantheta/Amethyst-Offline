@@ -1,0 +1,373 @@
+--- ./Amethyst-iOS/Natives/LauncherPrefGameDirViewController.m
++++ ./Amethyst-iOS/Natives/LauncherPrefGameDirViewController.m
+@@ -3,10 +3,12 @@
+ #import "LauncherPrefGameDirViewController.h"
+ #import "NSFileManager+NRFileManager.h"
+ #import "PLProfiles.h"
++#import "installer/modpack/ModpackUtils.h"
+ #import "ios_uikit_bridge.h"
+ #import "utils.h"
++#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+ 
+-@interface LauncherPrefGameDirViewController ()<UITextFieldDelegate>
++@interface LauncherPrefGameDirViewController ()<UITextFieldDelegate, UIDocumentPickerDelegate>
+ @property(nonatomic) NSMutableArray *array;
+ @end
+ 
+@@ -23,6 +25,11 @@
+     self.tableView = [[UITableView alloc] initWithFrame:CGRectZero style:UITableViewStyleInsetGrouped];
+     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeInteractive;
+     self.tableView.sectionFooterHeight = 50;
++    self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
++        initWithTitle:localize(@"Import ZIP", nil)
++        style:UIBarButtonItemStylePlain
++        target:self
++        action:@selector(actionImportInstance)];
+ 
+     NSString *path = [NSString stringWithFormat:@"%s/instances", getenv("AME_HOME")];
+ 
+@@ -146,6 +153,315 @@ viewForFooterInSection:(NSInteger)section
+     return candidate;
+ }
+ 
++- (NSString *)safeInstanceNameFromString:(NSString *)value {
++    NSCharacterSet *allowedCharacters = [NSCharacterSet characterSetWithCharactersInString:
++        @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-"];
++    NSMutableString *name = [NSMutableString new];
++    BOOL lastWasSeparator = NO;
++    for (NSUInteger index = 0; index < value.length; index++) {
++        unichar character = [value characterAtIndex:index];
++        if ([allowedCharacters characterIsMember:character]) {
++            [name appendFormat:@"%C", character];
++            lastWasSeparator = NO;
++        } else if (name.length > 0 && !lastWasSeparator) {
++            [name appendString:@"_"];
++            lastWasSeparator = YES;
++        }
++    }
++    name = [[name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] mutableCopy];
++    if (name.length == 0 || [name hasPrefix:@".amethyst-copy-"]) {
++        name = [@"Imported" mutableCopy];
++    }
++    return name;
++}
++
++- (NSString *)uniqueInstanceNameBasedOn:(NSString *)name {
++    NSString *instancesPath = [NSString stringWithFormat:@"%s/instances", getenv("AME_HOME")];
++    NSString *candidate = [self safeInstanceNameFromString:name];
++    NSString *baseName = candidate;
++    NSUInteger suffix = 2;
++    while ([NSFileManager.defaultManager fileExistsAtPath:[instancesPath stringByAppendingPathComponent:candidate]]) {
++        candidate = [NSString stringWithFormat:@"%@ %lu", baseName, (unsigned long)suffix++];
++    }
++    return candidate;
++}
++
++- (void)actionImportInstance {
++    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
++        initForOpeningContentTypes:@[UTTypeZipArchive]
++        asCopy:YES];
++    picker.delegate = self;
++    picker.modalPresentationStyle = UIModalPresentationFormSheet;
++    [self presentViewController:picker animated:YES completion:nil];
++}
++
++- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentAtURL:(NSURL *)url {
++    BOOL hasScopedAccess = [url startAccessingSecurityScopedResource];
++
++    NSString *instanceName = [self uniqueInstanceNameBasedOn:url.lastPathComponent.stringByDeletingPathExtension];
++    NSString *instancesPath = [NSString stringWithFormat:@"%s/instances", getenv("AME_HOME")];
++    NSString *destination = [instancesPath stringByAppendingPathComponent:instanceName];
++    UIAlertController *progressAlert = [UIAlertController alertControllerWithTitle:localize(@"Importing instance...", nil)
++        message:instanceName preferredStyle:UIAlertControllerStyleAlert];
++    [self presentViewController:progressAlert animated:YES completion:nil];
++
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++        __block NSError *error = nil;
++        BOOL destinationCreated = NO;
++        UZKArchive *archive = [[UZKArchive alloc] initWithURL:url error:&error];
++        NSMutableArray<NSString *> *fileNames = [NSMutableArray new];
++        if (archive && !error) {
++            BOOL listedFiles = [archive performOnFilesInArchive:^(UZKFileInfo *fileInfo, BOOL *stop) {
++                if (!fileInfo.isDirectory) {
++                    [fileNames addObject:fileInfo.filename];
++                }
++            } error:&error];
++            if (!listedFiles && !error) {
++                error = [NSError errorWithDomain:@"InstanceImportErrorDomain" code:5
++                    userInfo:@{NSLocalizedDescriptionKey: @"Could not read the ZIP file contents."}];
++            }
++        }
++
++        NSString *commonRoot = nil;
++        BOOL canStripRoot = fileNames.count > 0;
++        for (NSString *fileName in fileNames) {
++            NSArray<NSString *> *components = [fileName componentsSeparatedByString:@"/"];
++            if (components.count < 2) {
++                canStripRoot = NO;
++                break;
++            }
++            if (!commonRoot) {
++                commonRoot = components.firstObject;
++            } else if (![commonRoot isEqualToString:components.firstObject]) {
++                canStripRoot = NO;
++                break;
++            }
++        }
++        if (!canStripRoot) {
++            commonRoot = nil;
++        }
++        NSSet<NSString *> *instanceRootNames = [NSSet setWithArray:@[
++            @"assets", @"config", @"crash-reports", @"libraries", @"logs", @"mods",
++            @"resourcepacks", @"saves", @"screenshots", @"shaderpacks", @"versions"
++        ]];
++        if (commonRoot && [instanceRootNames containsObject:commonRoot.lowercaseString]) {
++            commonRoot = nil;
++        }
++
++        if (!archive && !error) {
++            error = [NSError errorWithDomain:@"InstanceImportErrorDomain" code:1
++                userInfo:@{NSLocalizedDescriptionKey: @"The selected file is not a readable ZIP archive."}];
++        }
++        if (fileNames.count == 0 && !error) {
++            error = [NSError errorWithDomain:@"InstanceImportErrorDomain" code:2
++                userInfo:@{NSLocalizedDescriptionKey: @"The ZIP archive does not contain any files."}];
++        }
++        if (!error) {
++            destinationCreated = [NSFileManager.defaultManager createDirectoryAtPath:destination
++                withIntermediateDirectories:NO attributes:nil error:&error];
++            if (!destinationCreated && !error) {
++                error = [NSError errorWithDomain:@"InstanceImportErrorDomain" code:6
++                    userInfo:@{NSLocalizedDescriptionKey: @"Could not create the new instance folder."}];
++            }
++        }
++
++        if (!error) {
++            BOOL extractedFiles = [archive performOnFilesInArchive:^(UZKFileInfo *fileInfo, BOOL *stop) {
++                NSString *relativePath = fileInfo.filename;
++                if (commonRoot) {
++                    NSString *rootPrefix = [commonRoot stringByAppendingString:@"/"];
++                    if ([relativePath isEqualToString:commonRoot] || [relativePath isEqualToString:rootPrefix]) {
++                        return;
++                    }
++                    if ([relativePath hasPrefix:rootPrefix]) {
++                        relativePath = [relativePath substringFromIndex:rootPrefix.length];
++                    }
++                }
++                if (fileInfo.isDirectory && [relativePath hasSuffix:@"/"]) {
++                    relativePath = [relativePath substringToIndex:relativePath.length - 1];
++                }
++                if (relativePath.length == 0) {
++                    return;
++                }
++
++                NSString *targetPath = [ModpackUtils safePathForRelativePath:relativePath underDirectory:destination error:&error];
++                if (!targetPath) {
++                    *stop = YES;
++                    return;
++                }
++                NSString *targetDirectory = fileInfo.isDirectory ? targetPath : targetPath.stringByDeletingLastPathComponent;
++                if (![NSFileManager.defaultManager createDirectoryAtPath:targetDirectory
++                    withIntermediateDirectories:YES attributes:nil error:&error]) {
++                    if (!error) {
++                        error = [NSError errorWithDomain:@"InstanceImportErrorDomain" code:7
++                            userInfo:@{NSLocalizedDescriptionKey: @"Could not create a folder inside the imported instance."}];
++                    }
++                    *stop = YES;
++                    return;
++                }
++                if (fileInfo.isDirectory) {
++                    return;
++                }
++
++                NSOutputStream *outputStream = [NSOutputStream outputStreamToFileAtPath:targetPath append:NO];
++                if (!outputStream) {
++                    error = [NSError errorWithDomain:@"InstanceImportErrorDomain" code:4
++                        userInfo:@{NSLocalizedDescriptionKey: @"Could not write an imported instance file."}];
++                    *stop = YES;
++                    return;
++                }
++                [outputStream open];
++                if (outputStream.streamStatus == NSStreamStatusError) {
++                    error = outputStream.streamError ?: [NSError errorWithDomain:@"InstanceImportErrorDomain" code:4
++                        userInfo:@{NSLocalizedDescriptionKey: @"Could not write an imported instance file."}];
++                    [outputStream close];
++                    *stop = YES;
++                    return;
++                }
++                BOOL streamed = [archive extractBufferedDataFromFile:fileInfo.filename error:&error
++                    action:^(NSData *dataChunk, CGFloat percentDecompressed) {
++                        if (error) return;
++                        const uint8_t *bytes = dataChunk.bytes;
++                        NSUInteger remaining = dataChunk.length;
++                        while (remaining > 0) {
++                            NSInteger bytesWritten = [outputStream write:bytes maxLength:remaining];
++                            if (bytesWritten <= 0) {
++                                error = outputStream.streamError ?: [NSError errorWithDomain:@"InstanceImportErrorDomain" code:4
++                                    userInfo:@{NSLocalizedDescriptionKey: @"Could not write an imported instance file."}];
++                                return;
++                            }
++                            bytes += bytesWritten;
++                            remaining -= (NSUInteger)bytesWritten;
++                        }
++                    }];
++                [outputStream close];
++                if (!streamed || error) {
++                    if (!error) {
++                        error = [NSError errorWithDomain:@"InstanceImportErrorDomain" code:3
++                            userInfo:@{NSLocalizedDescriptionKey: @"Could not read a file from the ZIP archive."}];
++                    }
++                    *stop = YES;
++                }
++            } error:&error];
++            if (!extractedFiles && !error) {
++                error = [NSError errorWithDomain:@"InstanceImportErrorDomain" code:8
++                    userInfo:@{NSLocalizedDescriptionKey: @"Could not extract the ZIP archive."}];
++            }
++        }
++        if (hasScopedAccess) {
++            [url stopAccessingSecurityScopedResource];
++        }
++
++        dispatch_async(dispatch_get_main_queue(), ^{
++            [progressAlert dismissViewControllerAnimated:YES completion:^{
++                if (error) {
++                    if (destinationCreated) {
++                        [NSFileManager.defaultManager removeItemAtPath:destination error:nil];
++                    }
++                    showDialog(localize(@"Error", nil), error.localizedDescription);
++                    return;
++                }
++                [self.array addObject:instanceName];
++                NSIndexPath *newIndexPath = [NSIndexPath indexPathForRow:self.array.count - 1 inSection:0];
++                [self.tableView insertRowsAtIndexPaths:@[newIndexPath] withRowAnimation:UITableViewRowAnimationAutomatic];
++                [self tableView:self.tableView didSelectRowAtIndexPath:newIndexPath];
++                toggleIsolatedPref(YES);
++            }];
++        });
++    });
++}
++
++- (void)actionExportAtIndexPath:(NSIndexPath *)indexPath {
++    NSString *instanceName = self.array[indexPath.row];
++    NSString *source = [NSString stringWithFormat:@"%s/instances/%@", getenv("AME_HOME"), instanceName];
++    NSString *safeName = [self safeInstanceNameFromString:instanceName];
++    NSString *archivePath = [NSTemporaryDirectory() stringByAppendingPathComponent:
++        [NSString stringWithFormat:@"%@-%@.zip", safeName, NSUUID.UUID.UUIDString]];
++    UIAlertController *progressAlert = [UIAlertController alertControllerWithTitle:localize(@"Preparing ZIP...", nil)
++        message:instanceName preferredStyle:UIAlertControllerStyleAlert];
++    [self presentViewController:progressAlert animated:YES completion:nil];
++
++    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
++        NSError *error = nil;
++        [NSFileManager.defaultManager removeItemAtPath:archivePath error:nil];
++        UZKArchive *archive = [UZKArchive zipArchiveAtPath:archivePath error:&error];
++        if (!archive && !error) {
++            error = [NSError errorWithDomain:@"InstanceExportErrorDomain" code:1
++                userInfo:@{NSLocalizedDescriptionKey: @"Could not create the instance ZIP file."}];
++        }
++        NSDirectoryEnumerator *enumerator = [NSFileManager.defaultManager enumeratorAtPath:source];
++        for (NSString *relativePath in enumerator) {
++            if (error) break;
++            NSString *fullPath = [source stringByAppendingPathComponent:relativePath];
++            NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:fullPath error:&error];
++            if (error) break;
++            if ([attributes[NSFileType] isEqualToString:NSFileTypeDirectory]) continue;
++
++            NSString *validatedPath = [ModpackUtils safePathForRelativePath:relativePath underDirectory:source error:&error];
++            if (!validatedPath) break;
++            NSInputStream *fileStream = [NSInputStream inputStreamWithFileAtPath:validatedPath];
++            if (!fileStream) {
++                error = [NSError errorWithDomain:@"InstanceExportErrorDomain" code:2
++                    userInfo:@{NSLocalizedDescriptionKey: @"Could not read an instance file for export."}];
++                break;
++            }
++            [fileStream open];
++            BOOL archived = [archive writeIntoBuffer:relativePath
++                fileDate:attributes[NSFileModificationDate]
++                compressionMethod:UZKCompressionMethodDefault
++                overwrite:NO
++                error:&error
++                block:^BOOL(BOOL (^writeData)(const void *bytes, unsigned int length), NSError **actionError) {
++                    unsigned char buffer[65536];
++                    while (YES) {
++                        NSInteger bytesRead = [fileStream read:buffer maxLength:sizeof(buffer)];
++                        if (bytesRead < 0) {
++                            if (actionError) {
++                                *actionError = fileStream.streamError ?: [NSError errorWithDomain:@"InstanceExportErrorDomain" code:4
++                                    userInfo:@{NSLocalizedDescriptionKey: @"Could not read an instance file for export."}];
++                            }
++                            return NO;
++                        }
++                        if (bytesRead == 0) return YES;
++                        if (!writeData(buffer, (unsigned int)bytesRead)) {
++                            if (actionError && !*actionError) {
++                                *actionError = [NSError errorWithDomain:@"InstanceExportErrorDomain" code:5
++                                    userInfo:@{NSLocalizedDescriptionKey: @"Could not write an instance file to the ZIP archive."}];
++                            }
++                            return NO;
++                        }
++                    }
++                }];
++            [fileStream close];
++            if (!archived) {
++                if (!error) {
++                    error = [NSError errorWithDomain:@"InstanceExportErrorDomain" code:6
++                        userInfo:@{NSLocalizedDescriptionKey: @"Could not add an instance file to the ZIP archive."}];
++                }
++                break;
++            }
++        }
++
++        dispatch_async(dispatch_get_main_queue(), ^{
++            [progressAlert dismissViewControllerAnimated:YES completion:^{
++                if (error) {
++                    [NSFileManager.defaultManager removeItemAtPath:archivePath error:nil];
++                    showDialog(localize(@"Error", nil), error.localizedDescription);
++                    return;
++                }
++                NSURL *archiveURL = [NSURL fileURLWithPath:archivePath];
++                UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[archiveURL] applicationActivities:nil];
++                share.popoverPresentationController.sourceView = self.view;
++                share.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
++                share.completionWithItemsHandler = ^(UIActivityType activityType, BOOL completed, NSArray *returnedItems, NSError *activityError) {
++                    [NSFileManager.defaultManager removeItemAtPath:archivePath error:nil];
++                };
++                [self presentViewController:share animated:YES completion:nil];
++            }];
++        });
++    });
++}
++
+ - (void)actionDuplicateAtIndexPath:(NSIndexPath *)indexPath {
+     NSString *sourceName = self.array[indexPath.row];
+     NSString *instancesPath = [NSString stringWithFormat:@"%s/instances", getenv("AME_HOME")];
+@@ -222,9 +538,18 @@ viewForFooterInSection:(NSInteger)section
+             [self actionDuplicateAtIndexPath:indexPath];
+         }
+     ];
++    UIAction *export = [UIAction
++        actionWithTitle:localize(@"Export ZIP", nil)
++        image:[UIImage systemImageNamed:@"square.and.arrow.up"]
++        identifier:nil
++        handler:^(UIAction *action) {
++            [self actionExportAtIndexPath:indexPath];
++        }
++    ];
++
+     if (indexPath.row == 0) {
+         // The default instance can be duplicated, but not renamed or deleted.
+-        menuItems = @[open, duplicate];
++        menuItems = @[open, duplicate, export];
+     } else {
+         UIAction *rename = [UIAction
+             actionWithTitle:localize(@"Rename", nil)
+@@ -246,7 +571,7 @@ viewForFooterInSection:(NSInteger)section
+         ];
+         delete.attributes = UIMenuElementAttributesDestructive;
+ 
+-        menuItems = @[open, duplicate, rename, delete];
++        menuItems = @[open, duplicate, export, rename, delete];
+     }
+ 
+     return [UIContextMenuConfiguration
