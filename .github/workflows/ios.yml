@@ -78,11 +78,11 @@ jobs:
           brew install make
           brew install --cask zulu@8
           export JAVA_HOME=`/usr/libexec/java_home -v 1.8`
-          # The Intel runner can have stale OpenSSL links in /usr/local/bin.
-          # ldid pulls OpenSSL dependencies and Homebrew otherwise stops here.
-          if brew list --versions openssl@3 >/dev/null; then
-            brew link --overwrite openssl@3
+          # ldid pulls OpenSSL 3; unlink the runner's old OpenSSL 1.1 first.
+          if brew list --versions openssl@1.1 >/dev/null; then
+            brew unlink openssl@1.1
           fi
+          brew link --overwrite openssl@3
           brew install ldid
 
       - name: Patch files
