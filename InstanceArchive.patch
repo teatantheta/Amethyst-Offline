@@ -65,7 +65,7 @@
 +
 +- (void)actionImportInstance {
 +    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
-+        initForOpeningContentTypes:@[UTType.zip]
++        initForOpeningContentTypes:@[[UTType typeWithFilenameExtension:@"zip"]]
 +        asCopy:YES];
 +    picker.delegate = self;
 +    picker.modalPresentationStyle = UIModalPresentationFormSheet;

@@ -96,6 +96,7 @@ jobs:
           gpatch ./Amethyst-iOS/Natives/LauncherPrefGameDirViewController.m InstanceArchive.patch
           gpatch -p0 < ModpackSecurity.patch
           gpatch -p1 < JavaAppEmptyClassCheck.patch
+          gpatch -p1 < ProfilesCompatibility.patch
 
       - name: Build for ${{ matrix.platform_name }}
         run: |
